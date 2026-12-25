@@ -14,6 +14,17 @@ pre{white-space:pre-wrap;max-height:220px;overflow:auto;font-size:13px}
 </style></head><body>
 <h1>Paper Trading Lab</h1>
 <p>Pretend money only. No exchange keys, no real orders. Long trades only; funding fees and slippage are ignored.</p>
+<nav><button id="tabLab">Trading lab</button><button id="tabTop">Top 10</button><button id="tabIns">Insiders</button></nav>
+<div id="ins" hidden>
+<section><b>Unusual volume</b> <span id="insinfo"></span><p>At least 3 times the 20-day average. This is <b>not evidence of insider trading</b>; news, earnings or index changes often cause it.</p><div id="vol" style="max-height:260px;overflow:auto"></div></section>
+<section><b>Disclosed insider dealings (US, last 90 days)</b><p>Only for stocks flagged above or in the S&amp;P 500 Top 10. For Bursa, read the <a href="https://www.bursamalaysia.com/market_information/announcements/company_announcement" target="_blank" rel="noopener">company announcements</a> on changes in directors' and substantial shareholders' interests.</p><div id="deals" style="max-height:320px;overflow:auto"></div></section>
+</div>
+<div id="top" hidden><section>
+<select id="topm"><option value="sp500">S&amp;P 500</option><option value="bursa">Bursa Malaysia (28 large companies only)</option></select>
+<p>A screen of past prices, <b>not a prediction or financial advice</b>. Lower past risk does not mean safe. Only stocks that rose over the year and sit above their 200-day average are ranked: Score is half price record (40% return, 30% low volatility, 30% small falls) and half company measures (profit, debt, valuation, cash flow, dividend) for the 40 best price records. Missing data counts as neutral. A volume spike (3× average) in the last 10 sessions adds 5 points if the price rose that day, or takes off 10 if it fell.</p>
+<div id="topinfo"></div><div style="overflow-x:auto"><table style="width:100%;text-align:right"><thead><tr><th>#</th><th style="text-align:left">Stock</th><th>Score</th><th>Company</th><th>Return</th><th>Volatility</th><th>Worst fall</th><th>Volume spike</th></tr></thead><tbody id="toprows"></tbody></table></div>
+</section></div>
+<div id="lab">
 <section><div class="g">
 <label>Market<select id="market"><option value="crypto">Crypto</option><option value="sp500">S&amp;P 500</option><option value="bursa">Bursa Malaysia</option></select></label>
 <label>Symbol<input id="coin" list="syms" value="BTC-USD"><datalist id="syms"></datalist></label>
@@ -30,6 +41,7 @@ pre{white-space:pre-wrap;max-height:220px;overflow:auto;font-size:13px}
 <section id="mk" hidden><b>Market</b> <span id="upd"></span><input id="find" placeholder="Search name or symbol"><div style="max-height:260px;overflow:auto"><table style="width:100%"><tbody id="rows"></tbody></table></div></section>
 <section><b>Backtest</b><div id="out">Not run yet.</div><svg id="chart" viewBox="0 0 700 200" preserveAspectRatio="none"></svg></section>
 <section><b>Paper trading</b> (runs only while this tab is open)<div id="live">Stopped.</div><pre id="log"></pre></section>
+</div>
 <script>
 const START=1000, KEY='paperlab';
 const $=id=>document.getElementById(id);
@@ -162,6 +174,25 @@ if(typeof document!=='undefined'){
     }catch(e){$('upd').textContent=e.message;}
   };
   $('find').oninput=table;
+  const fmt=(v,u)=>v==null?'n/a':v.toFixed(1)+u;
+  async function showTop(){
+    $('toprows').innerHTML='';$('topinfo').textContent='Loading…';
+    try{
+      const d=await getJSON('data/summary.json'), rows=(d.top||{})[$('topm').value]||[];
+      $('topinfo').textContent=rows.length?'Updated '+d.updated:'No ranking yet. Run the workflow again, or no stock passed the filter.';
+      $('toprows').innerHTML=rows.map((x,i)=>`<tr><td>${i+1}</td><td style="text-align:left">${esc(x.symbol)}<br><small>${esc(x.name)}<br>ROE ${fmt(x.roe,'%')} · Debt/equity ${fmt(x.de,'%')} · P/E ${fmt(x.pe,'')} · Yield ${fmt(x.yield,'%')} · Free cash ${x.fcf==null?'n/a':x.fcf>0?'positive':'negative'}</small></td><td>${x.score.toFixed(0)}</td><td>${x.fund.toFixed(0)}</td><td>${x.mom.toFixed(1)}%</td><td>${x.vol.toFixed(1)}%</td><td>${x.dd.toFixed(1)}%</td><td>${x.spike>0?'▲ up day':x.spike<0?'▼ down day':'–'}</td></tr>`).join('');
+    }catch(e){$('topinfo').textContent=e.message;}
+  }
+  async function showIns(){
+    try{
+      const d=await getJSON('data/summary.json');
+      $('insinfo').textContent='Updated '+d.updated;
+      $('vol').innerHTML=(d.unusual||[]).map(x=>`<p><b>${esc(x.symbol)}</b> ${esc(x.name)}<br>${x.times.toFixed(1)}× usual volume, price ${x.change.toFixed(2)}% on ${esc(x.date)}</p>`).join('')||'None found.';
+      $('deals').innerHTML=(d.insiders||[]).map(x=>`<p><b>${esc(x.symbol)}</b> ${esc(x.date)}: ${esc(x.who)} (${esc(x.role)})<br>${esc(x.what)}, ${x.shares.toLocaleString()} shares</p>`).join('')||(d.insider_failed?'The insider data download failed.':'None found.');
+    }catch(e){$('insinfo').textContent=e.message;}
+  }
+  const tab=t=>{for(const id of['lab','top','ins'])$(id).hidden=id!==t;if(t==='top')showTop();if(t==='ins')showIns();};
+  $('tabTop').onclick=()=>tab('top');$('tabLab').onclick=()=>tab('lab');$('tabIns').onclick=()=>tab('ins');$('topm').onchange=showTop;
   $('rows').onclick=e=>{const tr=e.target.closest('tr');if(tr)$('coin').value=tr.dataset.s;};
   $('market').onchange();
   try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
