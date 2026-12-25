@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper Trading Lab</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--fg:#16202a;--line:#d5dbe1;--a:#0b7a63;--b:#8a94a0}
+@media(prefers-color-scheme:dark){:root{--bg:#10151b;--card:#18202a;--fg:#e8edf2;--line:#2c3743;--a:#3fc7a6}}
+body{margin:0 auto;max-width:760px;padding:16px;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+label{font-size:13px}input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+button{width:auto;margin:10px 8px 0 0;cursor:pointer}svg{width:100%;height:200px}
+pre{white-space:pre-wrap;max-height:220px;overflow:auto;font-size:13px}
+</style></head><body>
+<h1>Paper Trading Lab</h1>
+<p>Pretend money only. No exchange keys, no real orders. Long trades only; funding fees and slippage are ignored.</p>
+<section><div class="g">
+<label>Market<select id="market"><option value="crypto">Crypto</option><option value="sp500">S&amp;P 500</option><option value="bursa">Bursa Malaysia</option></select></label>
+<label>Symbol<input id="coin" list="syms" value="BTC-USD"><datalist id="syms"></datalist></label>
+<label>Candle<select id="gran"><option value="3600">1 hour</option><option value="86400">1 day</option></select></label>
+<label>Strategy<select id="type"><option value="ma">Average crossover</option><option value="bo">Breakout</option></select></label>
+<label>Fast / exit length<input id="fast" type="number" min="2" value="20"></label>
+<label>Slow / entry length<input id="slow" type="number" min="3" value="50"></label>
+<label>Stop-loss %<input id="stop" type="number" min="0.5" step="0.5" value="3"></label>
+<label>Fee % per side<input id="fee" type="number" min="0" step="0.05" value="0.4"></label>
+<label>Leverage (1–10)<input id="lev" type="number" min="1" max="10" value="1"></label>
+</div>
+<button id="bt">Backtest</button><button id="go">Start paper trading</button><button id="reset">Reset</button>
+</section>
+<section id="mk" hidden><b>Market</b> <span id="upd"></span><input id="find" placeholder="Search name or symbol"><div style="max-height:260px;overflow:auto"><table style="width:100%"><tbody id="rows"></tbody></table></div></section>
+<section><b>Backtest</b><div id="out">Not run yet.</div><svg id="chart" viewBox="0 0 700 200" preserveAspectRatio="none"></svg></section>
+<section><b>Paper trading</b> (runs only while this tab is open)<div id="live">Stopped.</div><pre id="log"></pre></section>
+<script>
+const START=1000, KEY='paperlab';
+const $=id=>document.getElementById(id);
+function cfg(){
+  const n=id=>Number($(id).value);
+  const market=$('market').value, stock=market!=='crypto';
+  const c={market,coin:$('coin').value.trim().toUpperCase(),gran:stock?86400:n('gran'),type:$('type').value,fast:n('fast'),slow:n('slow'),stop:n('stop')/100,fee:n('fee')/100,lev:stock?1:n('lev')};
+  if(!(c.fast>=2&&c.slow>c.fast&&c.slow<=200&&c.stop>0&&c.fee>=0&&c.lev>=1&&c.lev<=10))
+    throw Error('Check settings: 2 ≤ fast < slow ≤ 200, stop above 0, leverage 1–10.');
+  return c;
+}
+const isStock=c=>!!c.market&&c.market!=='crypto';
+async function getJSON(url){
+  const r=await fetch(url,{cache:'no-store'});
+  if(!r.ok) throw Error('No price data for '+url+' ('+r.status+')');
+  return r.json();
+}
+// returns closed candles, plus the latest price
+async function load(c){
+  if(isStock(c)){const k=await getJSON(`data/${c.coin}.json`);return {done:k,price:k[k.length-1].c};}
+  const k=await candles(c);
+  return {done:k.slice(0,-1),price:k[k.length-1].c};
+}
+async function candles(c){
+  const r=await fetch(`https://api.exchange.coinbase.com/products/${c.coin}/candles?granularity=${c.gran}`);
+  if(!r.ok) throw Error('Price feed error '+r.status);
+  return (await r.json()).map(x=>({t:x[0],l:x[1],h:x[2],o:x[3],c:x[4]})).sort((a,b)=>a.t-b.t);
+}
+// k holds closed candles only
+function signal(k,c){
+  const n=k.length; if(n<c.slow+1) return null;
+  if(c.type==='bo'){
+    const last=k[n-1].c;
+    if(last>Math.max(...k.slice(n-1-c.slow,n-1).map(x=>x.h))) return 'buy';
+    if(last<Math.min(...k.slice(n-1-c.fast,n-1).map(x=>x.l))) return 'sell';
+    return null;
+  }
+  const avg=(len,end)=>k.slice(end-len,end).reduce((s,x)=>s+x.c,0)/len;
+  const now=avg(c.fast,n)-avg(c.slow,n), before=avg(c.fast,n-1)-avg(c.slow,n-1);
+  return before<=0&&now>0?'buy':before>=0&&now<0?'sell':null;
+}
+const equity=(s,p)=>Math.max(0,s.cash+s.qty*(p-s.entry));
+function open(s,p,c){s.qty=s.cash*c.lev/p;s.entry=p;s.cash-=s.qty*p*c.fee;}
+function close(s,p,c){s.cash=Math.max(0,equity(s,p)-s.qty*p*c.fee);s.qty=0;s.entry=0;}
+// price at which the position is sold: stop-loss, or the point the margin is gone
+const floor=(s,c)=>Math.max(s.entry*(1-c.stop),s.entry-s.cash/s.qty);
+function backtest(k,c){
+  const s={cash:START,qty:0,entry:0}, curve=[], hold=[];
+  let trades=0,peak=START,worst=0;
+  const first=c.slow+1;
+  for(let i=first;i<k.length;i++){
+    const x=k[i], sig=signal(k.slice(0,i),c); // fill at this candle's open
+    if(sig==='buy'&&!s.qty&&s.cash>0){open(s,x.o,c);trades++;}
+    else if(sig==='sell'&&s.qty) close(s,x.o,c);
+    if(s.qty&&x.l<=floor(s,c)) close(s,Math.min(x.o,floor(s,c)),c);
+    const v=equity(s,x.c);
+    peak=Math.max(peak,v);worst=Math.max(worst,1-v/peak);
+    curve.push(v);hold.push(START*x.c/k[first].o);
+  }
+  return {trades,worst,curve,hold};
+}
+if(typeof document!=='undefined'){
+  let S=null,timer=null,busy=false;
+  const money=(v,c)=>(c&&c.market==='bursa'?'RM':'US$')+v.toFixed(2);
+  const save=()=>{try{S?localStorage.setItem(KEY,JSON.stringify(S)):localStorage.removeItem(KEY)}catch(e){}};
+  function show(price){
+    $('go').textContent=timer?'Stop':'Start paper trading';
+    if(!S){$('live').textContent='Stopped.';$('log').textContent='';return;}
+    $('live').textContent=`${timer?'Running':'Paused'}: ${S.c.coin}, ${S.c.lev}x. `+(price?`Price ${price}. Value ${money(equity(S,price),S.c)}. ${S.qty?'In a trade.':'Waiting.'}`:'');
+    $('log').textContent=S.log.join('\n');
+  }
+  const note=m=>{S.log.unshift(new Date().toLocaleString()+'  '+m);S.log.length=Math.min(S.log.length,100);};
+  async function tick(){
+    if(busy||!S) return; busy=true;
+    const run=S;
+    try{
+      const {done,price}=await load(run.c);
+      if(S!==run||!timer) return;
+      const t=done[done.length-1].t;
+      const sig=t!==S.seen?signal(done,S.c):null; S.seen=t;
+      if(S.qty&&(sig==='sell'||price<=floor(S,S.c))){close(S,price,S.c);note(`SELL at ${price}, value ${money(S.cash,S.c)}`);}
+      else if(sig==='buy'&&!S.qty&&S.cash>0){open(S,price,S.c);note(`BUY at ${price}`);}
+      save();show(price);
+    }catch(e){$('live').textContent=e.message+' (retrying)';}
+    finally{busy=false;}
+  }
+  function stop(){clearInterval(timer);timer=null;show();}
+  $('go').onclick=async()=>{
+    if(timer) return stop();
+    try{
+      if(!S){
+        const c=cfg(), {done}=await load(c);
+        S={c,cash:START,qty:0,entry:0,seen:done[done.length-1].t,log:[]};
+        note('Started with '+money(START,c)+' pretend money');
+      }
+      timer=setInterval(tick,60000);show();tick();
+    }catch(e){$('live').textContent=e.message;}
+  };
+  $('reset').onclick=()=>{stop();S=null;save();show();};
+  $('bt').onclick=async()=>{
+    try{
+      $('out').textContent='Loading…';
+      const c=cfg(), k=(await load(c)).done, r=backtest(k,c);
+      if(!r.curve.length) throw Error('Not enough candles for that length.');
+      $('out').textContent=`${r.curve.length} candles, ${r.trades} trades. Strategy (green): ${money(r.curve.at(-1),c)}. Buy and hold (grey, no leverage): ${money(r.hold.at(-1),c)}. Worst drop: ${(r.worst*100).toFixed(1)}%.`;
+      const all=r.curve.concat(r.hold), lo=Math.min(...all), hi=Math.max(...all);
+      const line=(a,col)=>`<polyline fill="none" stroke="var(${col})" stroke-width="2" points="${a.map((v,i)=>`${i*700/Math.max(1,a.length-1)},${195-(v-lo)/(hi-lo||1)*190}`).join(' ')}"/>`;
+      $('chart').innerHTML=line(r.hold,'--b')+line(r.curve,'--a');
+    }catch(e){$('out').textContent=e.message;}
+  };
+  let list=[];
+  const esc=t=>String(t).replace(/[&<>"]/g,ch=>'&#'+ch.charCodeAt(0)+';');
+  function table(){
+    const m=$('market').value,q=$('find').value.toLowerCase();
+    $('rows').innerHTML=list.filter(x=>x.market===m&&(x.symbol+' '+x.name).toLowerCase().includes(q))
+      .map(x=>`<tr data-s="${esc(x.symbol)}" style="cursor:pointer"><td>${esc(x.symbol)}</td><td>${esc(x.name)}</td><td align="right">${x.price.toFixed(2)}</td><td align="right">${x.change>0?'+':''}${x.change.toFixed(2)}%</td></tr>`).join('');
+  }
+  $('market').onchange=async()=>{
+    const m=$('market').value,stock=m!=='crypto';
+    $('mk').hidden=!stock;$('gran').disabled=$('lev').disabled=stock;
+    if(stock){$('gran').value='86400';$('lev').value=1;}
+    $('coin').value=stock?'':'BTC-USD';
+    try{
+      let names=['BTC-USD','ETH-USD','SOL-USD'];
+      if(stock){
+        const d=await getJSON('data/summary.json');list=d.stocks;$('upd').textContent='Updated '+d.updated;
+        names=list.filter(x=>x.market===m).map(x=>x.symbol);table();
+      }
+      $('syms').innerHTML=names.map(n=>`<option>${esc(n)}</option>`).join('');
+    }catch(e){$('upd').textContent=e.message;}
+  };
+  $('find').oninput=table;
+  $('rows').onclick=e=>{const tr=e.target.closest('tr');if(tr)$('coin').value=tr.dataset.s;};
+  $('market').onchange();
+  try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+  show();
+}
+if(typeof module!=='undefined') module.exports={signal,backtest};
+</script></body></html>
