@@ -4,12 +4,17 @@ import pandas as pd
 import yfinance as yf
 
 SP500 = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
-# Large Bursa Malaysia counters. Add more as "code name".
+# The 50 FBM KLCI stocks from 21 Dec 2026, plus Genting and Genting Malaysia
 BURSA = """1155 Maybank;1295 Public Bank;1023 CIMB;5347 Tenaga;5225 IHH;8869 Press Metal;
-5183 Petronas Chemicals;6947 CelcomDigi;4197 Sime Darby;5285 SD Guthrie;6033 Petronas Gas;
-1066 RHB Bank;5819 Hong Leong Bank;4863 Telekom;6888 Axiata;3816 MISC;4065 PPB;4707 Nestle;
+5183 Petronas Chemicals;6947 CelcomDigi;5285 SD Guthrie;6033 Petronas Gas;1066 RHB Bank;
+5819 Hong Leong Bank;4863 Telekom;6888 Axiata;3816 MISC;4065 PPB;4707 Nestle;
 5681 Petronas Dagangan;6012 Maxis;4677 YTL;6742 YTL Power;1961 IOI;2445 KL Kepong;
-5211 Sunway;3182 Genting;4715 Genting Malaysia;5326 99 Speed Mart"""
+5211 Sunway;5398 Gamuda;5326 99 Speed Mart;5296 Mr DIY;1015 AMMB;5555 Sunway Healthcare;
+5249 IOI Properties;2488 Alliance Bank;7277 Dialog;5337 Eco-Shop;0128 Frontken;
+5209 Gas Malaysia;5227 IGB REIT;3336 IJM;0166 Inari;5878 KPJ Healthcare;3794 Malayan Cement;
+3867 MPI;7084 QL Resources;4197 Sime Darby;5288 Sime Darby Property;5263 Sunway Construction;
+5031 TIME dotCom;7113 Top Glove;2089 United Plantations;0097 ViTrox;5246 Westports;
+3182 Genting;4715 Genting Malaysia"""
 
 stocks = {}
 for r in pd.read_csv(SP500).itertuples():
@@ -178,6 +183,9 @@ for sym in sorted(watch)[:60]:
         failed += 1
         print("No insider data for", sym, e)
 insiders.sort(key=lambda x: x["date"], reverse=True)
+
+missing = set(stocks) - {x["symbol"] for x in summary}
+print("No prices for:", sorted(x for x in missing if x.endswith(".KL")) or "no Bursa stocks")
 
 # Fail rather than publish a mostly empty site if the download is blocked
 if len(summary) < len(stocks) * 0.8:
